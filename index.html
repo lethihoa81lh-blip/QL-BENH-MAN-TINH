@@ -133,7 +133,7 @@
   .stat-seg-main{display:flex;align-items:baseline;gap:5px;}
   .stat-seg-num{font-size:17px;font-weight:800;font-family:'Times New Roman', Times, serif;line-height:1;color:var(--ink);white-space:nowrap;}
   .stat-seg-lbl{font-size:10.5px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .stat-seg-sub{font-size:9.5px;color:var(--muted-2);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}
+  .stat-seg-sub{font-size:9.5px;color:var(--muted-2);font-weight:600;text-align:center;max-width:100%;}
   .stat-seg.accent-ok .stat-seg-num{color:var(--ok);}
   .stat-seg.accent-warn .stat-seg-num{color:var(--warn);}
   .stat-seg.accent-danger .stat-seg-num{color:var(--danger);}
@@ -202,6 +202,8 @@
   .badge.mental{background:var(--mental-tint);color:var(--mental);}
   .badge.bp{background:var(--bp-tint);color:var(--bp);}
   .badge.dm{background:#FDF0E5;color:#B5591E;}
+  .badge.vpq{background:#E9F5E6;color:#3F7F2E;}
+  .badge.st{background:#FBE9EC;color:#B02A47;}
   /* .badge.dm uses the light-mode colors defined above at all times. */
   .status{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;}
   .status .dot{width:7px;height:7px;border-radius:50%;}
@@ -357,10 +359,10 @@ function computeStatus(p){
   return 'active';
 }
 function categoryLabel(c){
-  return c === 'mental' ? 'Tâm thần' : c === 'dm' ? 'Tiểu đường' : 'Huyết áp';
+  return c === 'mental' ? 'Tâm thần' : c === 'dm' ? 'Tiểu đường' : c === 'vpq' ? 'Viêm phế quản mạn' : c === 'st' ? 'Suy tim' : 'Huyết áp';
 }
 function categoryBadgeClass(c){
-  return c === 'mental' ? 'mental' : c === 'dm' ? 'dm' : 'bp';
+  return c === 'mental' ? 'mental' : c === 'dm' ? 'dm' : c === 'vpq' ? 'vpq' : c === 'st' ? 'st' : 'bp';
 }
 function loaiArray(p){
   const l = p && p.loai;
@@ -486,6 +488,8 @@ function counts(){
     mental: all.filter(p=>loaiArray(p).includes('mental')).length,
     bp: all.filter(p=>loaiArray(p).includes('bp')).length,
     dm: all.filter(p=>loaiArray(p).includes('dm')).length,
+    vpq: all.filter(p=>loaiArray(p).includes('vpq')).length,
+    st: all.filter(p=>loaiArray(p).includes('st')).length,
     bpdm: all.filter(p=>loaiArray(p).includes('bp')||loaiArray(p).includes('dm')).length,
     ontrack: all.filter(p=>p._status==='active').length,
     soon: all.filter(p=>p._status==='soon').length,
@@ -521,6 +525,14 @@ async function exportGroup(kind, nhaFilterArg, khuFilterArg){
     list = all.filter(p => loaiArray(p).includes('mental'));
     filename = 'Danh_sach_Tam_than' + nhaSlug + khuSlug + '_' + todayStr() + '.xlsx';
     sheetName = 'Tâm thần';
+  }else if(kind === 'vpq'){
+    list = all.filter(p => loaiArray(p).includes('vpq'));
+    filename = 'Danh_sach_Viem_phe_quan_man' + nhaSlug + khuSlug + '_' + todayStr() + '.xlsx';
+    sheetName = 'Viem phe quan man';
+  }else if(kind === 'st'){
+    list = all.filter(p => loaiArray(p).includes('st'));
+    filename = 'Danh_sach_Suy_tim' + nhaSlug + khuSlug + '_' + todayStr() + '.xlsx';
+    sheetName = 'Suy tim';
   }else{
     list = all.filter(p => loaiArray(p).includes('bp') || loaiArray(p).includes('dm'));
     filename = 'Danh_sach_Huyet_ap_Tieu_duong' + nhaSlug + khuSlug + '_' + todayStr() + '.xlsx';
@@ -668,7 +680,7 @@ function renderStatusBanner(){
 
 function renderStats(c){
   const items = [
-    {key:'all', resetall:true, cls:'', num:c.total, lbl:'Tổng', title:'Xem tất cả', sub:`HA ${c.bp} · TT ${c.mental} · TĐ ${c.dm}`},
+    {key:'all', resetall:true, cls:'', num:c.total, lbl:'Tổng', title:'Xem tất cả', sub:`HA ${c.bp} · TT ${c.mental} · TĐ ${c.dm}${c.vpq ? ` · VPQ ${c.vpq}` : ''}${c.st ? ` · ST ${c.st}` : ''}`},
     {key:'ontrack', cls:'accent-ok', num:c.ontrack, lbl:'Đang uống', title:'Xem danh sách đang uống thuốc'},
   ];
   return `<div class="stat-strip">
@@ -681,7 +693,7 @@ function renderStats(c){
 
 function renderToolbar(){
   const nhaList = distinctNha();
-  const catChips = [['all','Tất cả'],['mental','Tâm thần'],['bp','Huyết áp'],['dm','Tiểu đường']];
+  const catChips = [['all','Tất cả'],['mental','Tâm thần'],['bp','Huyết áp'],['dm','Tiểu đường'],['vpq','Viêm phế quản mạn'],['st','Suy tim']];
   const activeCount = (state.categories.length>0?1:0) + (state.nha!=='all'?1:0) + (state.khu!=='all'?1:0);
   return `
   <div class="toolbar">
@@ -852,6 +864,8 @@ function renderFormModal(){
               <button type="button" data-v="mental" class="chip ${selectedLoai.includes('mental')?'on':''}">Tâm thần</button>
               <button type="button" data-v="bp" class="chip ${selectedLoai.includes('bp')?'on':''}">Huyết áp</button>
               <button type="button" data-v="dm" class="chip ${selectedLoai.includes('dm')?'on':''}">Tiểu đường</button>
+              <button type="button" data-v="vpq" class="chip ${selectedLoai.includes('vpq')?'on':''}">Viêm phế quản mạn</button>
+              <button type="button" data-v="st" class="chip ${selectedLoai.includes('st')?'on':''}">Suy tim</button>
             </div>
             <div class="chip-hint">Có thể chọn nhiều loại nếu bệnh nhân mắc đồng thời (ví dụ vừa Tâm thần vừa Huyết áp).</div>
           </div>
@@ -971,6 +985,14 @@ function renderExportModal(){
             <span class="badge bp">Huyết áp + Tiểu đường</span>
             <span class="opt-desc">Xuất gộp chung 1 file (.xlsx)</span>
           </button>
+          <button class="export-opt" id="export-vpq">
+            <span class="badge vpq">Viêm phế quản mạn</span>
+            <span class="opt-desc">Xuất riêng danh sách (.xlsx)</span>
+          </button>
+          <button class="export-opt" id="export-st">
+            <span class="badge st">Suy tim</span>
+            <span class="opt-desc">Xuất riêng danh sách (.xlsx)</span>
+          </button>
         </div>
       </div>
       <div class="modal-foot">
@@ -988,6 +1010,8 @@ function renderExportModal(){
   wrap.addEventListener('click', (e)=>{ if(e.target === wrap) closeModal(); });
   wrap.querySelector('#export-mental').addEventListener('click', ()=>{ exportGroup('mental', nhaSelect.value, khuSelect.value); closeModal(); });
   wrap.querySelector('#export-bpdm').addEventListener('click', ()=>{ exportGroup('bpdm', nhaSelect.value, khuSelect.value); closeModal(); });
+  wrap.querySelector('#export-vpq').addEventListener('click', ()=>{ exportGroup('vpq', nhaSelect.value, khuSelect.value); closeModal(); });
+  wrap.querySelector('#export-st').addEventListener('click', ()=>{ exportGroup('st', nhaSelect.value, khuSelect.value); closeModal(); });
 }
 
 async function importFromFile(file){
@@ -1004,6 +1028,8 @@ async function importFromFile(file){
     if(loaiRaw.includes('tâm thần') || loaiRaw.includes('tam than')) loai.push('mental');
     if(loaiRaw.includes('huyết áp') || loaiRaw.includes('huyet ap')) loai.push('bp');
     if(loaiRaw.includes('tiểu đường') || loaiRaw.includes('tieu duong') || loaiRaw.includes('đái tháo') || loaiRaw.includes('dai thao')) loai.push('dm');
+    if(loaiRaw.includes('phế quản') || loaiRaw.includes('phe quan')) loai.push('vpq');
+    if(loaiRaw.includes('suy tim')) loai.push('st');
     if(!loai.length) loai = ['bp'];
     const data = {
       hoTen,
