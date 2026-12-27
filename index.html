@@ -510,6 +510,214 @@ function buildRows(list){
   }));
 }
 
+/* ---------- Styled (print-ready) Excel export ---------- */
+const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+function loadScriptOnce(url){
+  window.__loadedScripts = window.__loadedScripts || {};
+  if(window.__loadedScripts[url]) return window.__loadedScripts[url];
+  window.__loadedScripts[url] = new Promise((resolve, reject)=>{
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = resolve;
+    s.onerror = ()=>{ delete window.__loadedScripts[url]; reject(new Error('Không tải được thư viện xuất Excel')); };
+    document.head.appendChild(s);
+  });
+  return window.__loadedScripts[url];
+}
+
+/* A medicine is "rare" when few patients use it (<= 10% of the list, at least 1) and it is not the most common one */
+function rareMedSet(counts, n){
+  const vals = Object.values(counts);
+  const max = vals.length ? Math.max(...vals) : 0;
+  const threshold = Math.max(1, Math.floor(n * 0.1));
+  const set = new Set();
+  Object.entries(counts).forEach(([k,v])=>{ if(v <= threshold && v < max) set.add(k); });
+  return set;
+}
+
+function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opts){
+  const FONT = 'Times New Roman';
+  const thin = {style:'thin', color:{argb:'FF000000'}};
+  const border = {top:thin, left:thin, bottom:thin, right:thin};
+  const nCols = headers.length;
+  const HR = 4;
+  const ws = wb.addWorksheet(name, {
+    pageSetup:{
+      paperSize:9, orientation:'portrait', fitToPage:true, fitToWidth:1, fitToHeight:0,
+      horizontalCentered:true, printTitlesRow: HR+':'+HR,
+      margins:{left:0.5, right:0.5, top:0.6, bottom:0.7, header:0.3, footer:0.3}
+    },
+    views:[{state:'frozen', ySplit:HR}]
+  });
+  ws.headerFooter.oddFooter = '&CTrang &P / &N';
+  widths.forEach((w,i)=>{ ws.getColumn(i+1).width = w; });
+
+  ws.mergeCells(1,1,1,nCols);
+  const t = ws.getCell(1,1);
+  t.value = title; t.font = {name:FONT, size:15, bold:true};
+  t.alignment = {horizontal:'center', vertical:'middle', wrapText:true};
+  ws.getRow(1).height = 28;
+
+  ws.mergeCells(2,1,2,nCols);
+  const s = ws.getCell(2,1);
+  s.value = subtitle; s.font = {name:FONT, size:11, italic:true};
+  s.alignment = {horizontal:'center', vertical:'middle', wrapText:true};
+  ws.getRow(2).height = 32;
+
+  headers.forEach((h,i)=>{
+    const c = ws.getCell(HR, i+1);
+    c.value = h;
+    c.font = {name:FONT, size:12, bold:true};
+    c.alignment = {horizontal:'center', vertical:'middle', wrapText:true};
+    c.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
+    c.border = border;
+  });
+  ws.getRow(HR).height = 26;
+
+  dataRows.forEach((vals, r)=>{
+    const rowNo = HR + 1 + r;
+    let lines = 1;
+    vals.forEach((v,i)=>{
+      const c = ws.getCell(rowNo, i+1);
+      c.value = v;
+      const bi = !!(opts.boldItalic && opts.boldItalic(r, i));
+      c.font = {name:FONT, size:12, bold:bi, italic:bi};
+      c.alignment = {horizontal:(opts.leftCols||[]).includes(i) ? 'left' : 'center', vertical:'middle', wrapText:true};
+      c.border = border;
+      lines = Math.max(lines, Math.ceil(String(v === null || v === undefined ? '' : v).length / Math.max(1, widths[i]-2)));
+    });
+    ws.getRow(rowNo).height = Math.max(22, 16*lines + 6);
+  });
+
+  let next = HR + 1 + dataRows.length;
+  if(opts.totalMerged){
+    for(let i=1;i<=nCols;i++){ ws.getCell(next,i).border = border; }
+    ws.mergeCells(next,1,next,nCols);
+    const c = ws.getCell(next,1);
+    c.value = opts.totalMerged;
+    c.font = {name:FONT, size:12, bold:true};
+    c.alignment = {horizontal:'center', vertical:'middle'};
+    c.border = border;
+    ws.getRow(next).height = 24;
+    next++;
+  }else if(opts.totalRow){
+    opts.totalRow.forEach((v,i)=>{
+      const c = ws.getCell(next, i+1);
+      c.value = v;
+      c.font = {name:FONT, size:12, bold:true};
+      c.alignment = {horizontal:(opts.leftCols||[]).includes(i) ? 'left' : 'center', vertical:'middle'};
+      c.border = border;
+      c.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
+    });
+    ws.getRow(next).height = 24;
+    next++;
+  }
+  if(opts.note){
+    ws.mergeCells(next,1,next,nCols);
+    const c = ws.getCell(next,1);
+    c.value = opts.note;
+    c.font = {name:FONT, size:10, italic:true};
+    c.alignment = {horizontal:'left', vertical:'middle', wrapText:true};
+    ws.getRow(next).height = 30;
+  }
+  return ws;
+}
+
+async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
+  await loadScriptOnce(EXCELJS_URL);
+  const ExcelJS = window.ExcelJS;
+  if(!ExcelJS) throw new Error('ExcelJS missing');
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Quản lý Bệnh mạn tính';
+
+  const titles = {
+    mental:'DANH SÁCH BỆNH NHÂN TÂM THẦN',
+    vpq:'DANH SÁCH BỆNH NHÂN VIÊM PHẾ QUẢN MẠN',
+    st:'DANH SÁCH BỆNH NHÂN SUY TIM',
+    bpdm:'DANH SÁCH BỆNH NHÂN HUYẾT ÁP - TIỂU ĐƯỜNG'
+  };
+  const statusLabels = {all:'Tất cả', ontrack:'Đang uống thuốc', due:'Đến hẹn hôm nay', upcoming:'Cần nhắc lịch', soon:'Sắp đến hẹn (ngày mai)', over:'Quá hạn tái khám'};
+  const subParts = [
+    'Nhà: ' + (nf === 'all' ? 'Tất cả' : nf),
+    'Khu: ' + (kf === 'all' ? 'Tất cả' : kf),
+    'Trạng thái: ' + (statusLabels[state.status] || 'Tất cả')
+  ];
+  if(state.categories.length) subParts.push('Chẩn đoán lọc: ' + state.categories.map(categoryLabel).join(', '));
+  subParts.push('Ngày xuất: ' + fmtDate(todayStr()));
+  const subtitle = subParts.join('  |  ');
+
+  // main list
+  const mainCounts = {};
+  list.forEach(p => { const k = (p.thuoc||'').trim(); if(k) mainCounts[k] = (mainCounts[k]||0) + 1; });
+  const rareMain = rareMedSet(mainCounts, list.length);
+  const dataRows = list.map((p, idx) => [idx+1, p.hoTen || '', p.namSinh || '', p.nha || '', p.thuoc || '', fmtDate(p.ngayTaiKham)]);
+  const NOTE = 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân.';
+  addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
+    ['STT','Họ và tên','Năm sinh','Nhà','Thuốc','Ngày tái khám'],
+    [7, 28, 11, 12, 32, 16], dataRows, {
+      leftCols:[1],
+      boldItalic:(r,i)=> i === 4 && rareMain.has((list[r].thuoc||'').trim()),
+      totalMerged:'Tổng số: ' + list.length + ' bệnh nhân',
+      note: rareMain.size ? NOTE : ''
+    });
+
+  // medicine summary (combination prescriptions are split by "+")
+  const medCounts = {};
+  list.forEach(p => {
+    const raw = (p.thuoc||'').trim();
+    if(!raw) return;
+    raw.split(/\s*\+\s*/).map(x=>x.trim()).filter(Boolean).forEach(part => { medCounts[part] = (medCounts[part]||0) + 1; });
+  });
+  const entries = Object.entries(medCounts).sort((a,b)=> b[1]-a[1]);
+  if(entries.length){
+    const rareComp = rareMedSet(medCounts, list.length);
+    addTableSheet(wb, 'Tong hop thuoc', 'TỔNG HỢP THUỐC', subtitle,
+      ['Thuốc','Số bệnh nhân'], [40, 16],
+      entries.map(([k,v]) => [k, v]), {
+        leftCols:[0],
+        boldItalic:(r,i)=> rareComp.has(entries[r][0]),
+        totalRow:['TỔNG SỐ BỆNH NHÂN', list.length],
+        note: rareComp.size ? 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng. Đơn phối hợp đã được tách ra từng loại thuốc.' : 'Đơn phối hợp đã được tách ra từng loại thuốc.'
+      });
+  }
+
+  const buf = await wb.xlsx.writeBuffer();
+  return new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+
+function buildPlainWorkbookBlob(list, sheetName){
+  const rows = buildRows(list);
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [{wch:5},{wch:24},{wch:9},{wch:14},{wch:22},{wch:13}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+
+  const medCounts = {};
+  list.forEach(p => {
+    const raw = (p.thuoc||'').trim();
+    if(!raw) return;
+    // Split combination prescriptions (e.g. "Amlodipin 5mg + Lipcor 50mg") so each
+    // individual medicine is tallied together with patients taking it alone.
+    const parts = raw.split(/\s*\+\s*/).map(s=>s.trim()).filter(Boolean);
+    parts.forEach(part => {
+      medCounts[part] = (medCounts[part]||0) + 1;
+    });
+  });
+  const medRows = Object.entries(medCounts)
+    .sort((a,b)=> b[1]-a[1])
+    .map(([thuoc, soLuong]) => ({ 'Thuốc': thuoc, 'Số bệnh nhân': soLuong }));
+  if(medRows.length){
+    medRows.push({ 'Thuốc': 'TỔNG SỐ BỆNH NHÂN', 'Số bệnh nhân': list.length });
+    const ws2 = XLSX.utils.json_to_sheet(medRows);
+    ws2['!cols'] = [{wch:28},{wch:14}];
+    XLSX.utils.book_append_sheet(wb, ws2, 'Tong hop thuoc');
+  }
+
+  const buf = XLSX.write(wb, {type:'array', bookType:'xlsx'});
+  return new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+
+
 async function exportGroup(kind, nhaFilterArg, khuFilterArg){
   const nf = nhaFilterArg !== undefined ? nhaFilterArg : state.nha;
   const kf = khuFilterArg !== undefined ? khuFilterArg : state.khu;
@@ -543,35 +751,13 @@ async function exportGroup(kind, nhaFilterArg, khuFilterArg){
     if(n) return n;
     return (a.hoTen||'').localeCompare(b.hoTen||'', 'vi');
   });
-  const rows = buildRows(list);
-  const ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = [{wch:5},{wch:24},{wch:9},{wch:14},{wch:22},{wch:13}];
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, sheetName);
-
-  const medCounts = {};
-  list.forEach(p => {
-    const raw = (p.thuoc||'').trim();
-    if(!raw) return;
-    // Split combination prescriptions (e.g. "Amlodipin 5mg + Lipcor 50mg") so each
-    // individual medicine is tallied together with patients taking it alone.
-    const parts = raw.split(/\s*\+\s*/).map(s=>s.trim()).filter(Boolean);
-    parts.forEach(part => {
-      medCounts[part] = (medCounts[part]||0) + 1;
-    });
-  });
-  const medRows = Object.entries(medCounts)
-    .sort((a,b)=> b[1]-a[1])
-    .map(([thuoc, soLuong]) => ({ 'Thuốc': thuoc, 'Số bệnh nhân': soLuong }));
-  if(medRows.length){
-    medRows.push({ 'Thuốc': 'TỔNG SỐ BỆNH NHÂN', 'Số bệnh nhân': list.length });
-    const ws2 = XLSX.utils.json_to_sheet(medRows);
-    ws2['!cols'] = [{wch:28},{wch:14}];
-    XLSX.utils.book_append_sheet(wb, ws2, 'Tong hop thuoc');
+  let blob;
+  try{
+    blob = await buildStyledWorkbookBlob(list, kind, nf, kf, sheetName);
+  }catch(e){
+    console.warn('Styled export unavailable, using plain export:', e);
+    blob = buildPlainWorkbookBlob(list, sheetName);
   }
-
-  const buf = XLSX.write(wb, {type:'array', bookType:'xlsx'});
-  const blob = new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 
   try{
     const downloads = window.claude?.use ? await claude.use("downloads") : null;
