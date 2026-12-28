@@ -94,7 +94,7 @@
   .brand-mark svg{width:22px;height:22px;}
   h1{font-family:'Times New Roman', Times, serif;font-weight:700;font-size:23px;margin:0;letter-spacing:-0.01em;}
   .brand-sub{color:var(--muted);font-size:12.5px;margin-top:1px;}
-  .auth-box{display:flex;align-items:center;gap:10px;}
+  .auth-box{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
   .role-pill{display:flex;align-items:center;gap:7px;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 14px 6px 10px;font-size:13px;font-weight:500;box-shadow:var(--shadow);}
   .role-dot{width:8px;height:8px;border-radius:50%;background:var(--muted-2);}
   .role-pill.admin .role-dot{background:var(--primary);}
@@ -177,17 +177,18 @@
   tbody td:last-child{border-right:none;}
   /* balanced column widths, proportional to expected content */
   thead th:nth-child(1), tbody td:nth-child(1){width:4%;}
-  thead th:nth-child(2), tbody td:nth-child(2){width:17%;}
+  thead th:nth-child(2), tbody td:nth-child(2){width:15%;}
   thead th:nth-child(3), tbody td:nth-child(3){width:6%;}
   thead th:nth-child(4), tbody td:nth-child(4){width:6%;}
   thead th:nth-child(5), tbody td:nth-child(5){width:5%;}
   thead th:nth-child(6), tbody td:nth-child(6){width:5%;}
-  thead th:nth-child(7), tbody td:nth-child(7){width:13%;}
-  thead th:nth-child(8), tbody td:nth-child(8){width:14%;}
-  thead th:nth-child(9), tbody td:nth-child(9){width:10%;}
-  thead th:nth-child(10), tbody td:nth-child(10){width:11%;}
-  thead th:nth-child(11), tbody td:nth-child(11){width:5%;}
-  thead th:nth-child(12), tbody td:nth-child(12){width:4%;}
+  thead th:nth-child(7), tbody td:nth-child(7){width:11%;}
+  thead th:nth-child(8), tbody td:nth-child(8){width:11%;}
+  thead th:nth-child(9), tbody td:nth-child(9){width:8%;}
+  thead th:nth-child(10), tbody td:nth-child(10){width:9%;}
+  thead th:nth-child(11), tbody td:nth-child(11){width:11%;}
+  thead th:nth-child(12), tbody td:nth-child(12){width:5%;}
+  thead th:nth-child(13), tbody td:nth-child(13){width:4%;}
   /* center all column content except the name column */
   thead th:not(:nth-child(2)){text-align:center;}
   tbody td:not(.name){text-align:center;}
@@ -318,6 +319,7 @@ let unsub = null;
 
 let state = {
   isAdmin: (localStorage.getItem('cms_isAdmin') === '1'),
+  editorName: localStorage.getItem('cms_editor') || '',
   categories: [],        // [] = all; otherwise array of 'mental'|'bp'|'dm'
   nha: 'all',            // 'all' or a specific nha value
   khu: 'all',            // 'all' or a specific khu value
@@ -347,6 +349,17 @@ function fmtDate(s){
   const d = parseDate(s);
   if(!d) return '—';
   return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear();
+}
+function fmtDateTime(iso){
+  const d = new Date(iso);
+  if(isNaN(d.getTime())) return '';
+  const p2 = n => String(n).padStart(2,'0');
+  return p2(d.getHours())+':'+p2(d.getMinutes())+' '+p2(d.getDate())+'/'+p2(d.getMonth()+1)+'/'+d.getFullYear();
+}
+function fmtShort(iso){
+  const d = new Date(iso);
+  if(isNaN(d.getTime())) return '';
+  return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0');
 }
 function computeStatus(p){
   const t = parseDate(todayStr());
@@ -822,10 +835,14 @@ function render(){
     const si = document.getElementById('search-input');
     if(si){ si.focus(); try{ si.setSelectionRange(selStart, selEnd); }catch(e){} }
   }
-  if(state.modal === 'form') renderFormModal();
-  if(state.modal === 'delete') renderDeleteModal();
-  if(state.modal === 'login') renderLoginModal();
-  if(state.modal === 'export') renderExportModal();
+  // A modal that is already open stays as it is (keeps what the user typed, and never stacks a second copy)
+  if(!document.getElementById('overlay')){
+    if(state.modal === 'form') renderFormModal();
+    if(state.modal === 'delete') renderDeleteModal();
+    if(state.modal === 'login') renderLoginModal();
+    if(state.modal === 'export') renderExportModal();
+    if(state.modal === 'name') renderNameModal();
+  }
 }
 
 function renderHeader(){
@@ -841,10 +858,10 @@ function renderHeader(){
     <div class="auth-box">
       <div class="role-pill ${state.isAdmin ? 'admin':''}">
         <span class="role-dot"></span>
-        ${state.isAdmin ? 'Quản trị viên' : 'Chế độ xem'}
+        ${state.isAdmin ? ('Quản trị viên' + (state.editorName ? ' · ' + escapeHtml(state.editorName) : '')) : 'Chế độ xem'}
       </div>
       ${state.isAdmin
-        ? `<button class="btn" id="btn-logout">${ICON.unlock} Đăng xuất</button>`
+        ? `<button class="btn" id="btn-rename">Đổi tên</button><button class="btn" id="btn-logout">${ICON.unlock} Đăng xuất</button>`
         : `<button class="btn primary" id="btn-login">${ICON.lock} Đăng nhập Admin</button>`}
     </div>
   </header>`;
@@ -953,6 +970,7 @@ function renderTable(list){
       <td data-label="Thuốc"><span>${escapeHtml(p.thuoc||'')}</span></td>
       <td data-label="Ngày khám"><span>${fmtDate(p.ngayKham)}</span></td>
       <td data-label="Ngày tái khám"><span>${fmtDate(p.ngayTaiKham)}</span></td>
+      <td data-label="Người sửa" title="${escapeAttr(p.capNhatBoi ? p.capNhatBoi + (p.capNhatLuc ? ' · ' + fmtDateTime(p.capNhatLuc) : '') : '')}"><span>${p.capNhatBoi ? escapeHtml(p.capNhatBoi) + (p.capNhatLuc ? ' · ' + fmtShort(p.capNhatLuc) : '') : ''}</span></td>
       <td data-label="Trạng thái"><span class="status ${st}" title="${stLabel}"><span class="dot"></span></span></td>
       <td data-label="Thao tác">
         <div class="row-actions">
@@ -970,7 +988,7 @@ function renderTable(list){
     <table>
       <thead><tr>
         <th>STT</th><th>Họ và tên</th><th>Năm sinh</th><th>Giới tính</th><th>Nhà</th><th>Khu</th>
-        <th>Chẩn đoán</th><th>Thuốc</th><th>Ngày khám</th><th>Ngày tái khám</th><th>Trạng thái</th><th></th>
+        <th>Chẩn đoán</th><th>Thuốc</th><th>Ngày khám</th><th>Ngày tái khám</th><th>Người sửa</th><th>Trạng thái</th><th></th>
       </tr></thead>
       <tbody>${rows}</tbody>
     </table>
@@ -1006,6 +1024,8 @@ function renderLoginModal(){
       state.isAdmin = true;
       localStorage.setItem('cms_isAdmin','1');
       closeModal();
+      state.modal = 'name';
+      render();
     }else{
       state.loginError = 'Mật khẩu không đúng. Vui lòng thử lại.';
       closeModal(false);
@@ -1028,6 +1048,7 @@ function renderFormModal(){
     <div class="modal">
       <div class="modal-head"><h3>${isEdit ? 'Sửa thông tin bệnh nhân' : 'Thêm bệnh nhân mới'}</h3><button class="close-x" id="modal-close">${ICON.x}</button></div>
       <div class="modal-body">
+        ${isEdit && p.capNhatBoi ? `<div class="chip-hint" style="margin-bottom:12px;">Sửa lần cuối: <b>${escapeHtml(p.capNhatBoi)}</b>${p.capNhatLuc ? ' · ' + fmtDateTime(p.capNhatLuc) : ''}</div>` : ''}
         <div class="form-grid">
           <div class="field full">
             <label>Họ và tên *</label>
@@ -1120,6 +1141,8 @@ function renderFormModal(){
       khu: wrap.querySelector('#f-khu').value.trim(),
       ngayKham: wrap.querySelector('#f-ngayKham').value,
       ngayTaiKham: wrap.querySelector('#f-ngayTaiKham').value,
+      capNhatBoi: state.editorName,
+      capNhatLuc: new Date().toISOString(),
     };
     const btn = wrap.querySelector('#form-submit');
     btn.disabled = true; btn.textContent = 'Đang lưu...';
@@ -1227,11 +1250,50 @@ async function importFromFile(file){
       khu: String(r['Khu'] || r['Khu vực'] || r['Khu vuc'] || '').trim(),
       ngayKham: parseAnyDate(r['Ngày khám'] || r['Ngay kham']),
       ngayTaiKham: parseAnyDate(r['Ngày tái khám'] || r['Ngay tai kham']),
+      capNhatBoi: state.editorName ? state.editorName + ' (nhập Excel)' : 'Nhập Excel',
+      capNhatLuc: new Date().toISOString(),
     };
     try{ await savePatient(data, null); ok++; }
     catch(e){ console.error('import row failed', e); fail++; }
   }
   return { ok, fail, total: rows.length };
+}
+
+function renderNameModal(){
+  const wrap = el(`<div class="overlay" id="overlay"></div>`);
+  wrap.appendChild(el(`
+    <div class="modal modal-sm">
+      <div class="modal-head"><h3>Tên người nhập</h3><button class="close-x" id="modal-close">${ICON.x}</button></div>
+      <div class="modal-body">
+        <div class="field">
+          <label>Bạn tên gì? (tự gắn vào mọi bệnh nhân bạn thêm hoặc sửa)</label>
+          <input type="text" id="editor-name" maxlength="40" placeholder="Nguyễn Văn A" value="${escapeAttr(state.editorName || localStorage.getItem('cms_lastName') || '')}">
+        </div>
+        <div class="err-txt" id="name-err"></div>
+        <div class="lock-note">${ICON.info}<span>Chỉ nhập 1 lần mỗi lần đăng nhập, không phải nhập cho từng bệnh nhân. Dùng chung máy thì đổi sang tên của mình.</span></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="modal-cancel">Để sau</button>
+        <button class="btn primary" id="name-save">Lưu tên</button>
+      </div>
+    </div>
+  `));
+  document.body.appendChild(wrap);
+  const input = wrap.querySelector('#editor-name');
+  const save = () => {
+    const v = input.value.trim();
+    if(!v){ wrap.querySelector('#name-err').textContent = 'Vui lòng nhập tên.'; return; }
+    state.editorName = v;
+    localStorage.setItem('cms_editor', v);
+    localStorage.setItem('cms_lastName', v);
+    closeModal();
+  };
+  wrap.querySelector('#name-save').addEventListener('click', save);
+  input.addEventListener('keydown', (e)=>{ if(e.key==='Enter') save(); });
+  wrap.querySelector('#modal-close').addEventListener('click', ()=>closeModal());
+  wrap.querySelector('#modal-cancel').addEventListener('click', ()=>closeModal());
+  wrap.addEventListener('click', (e)=>{ if(e.target === wrap) closeModal(); });
+  input.focus(); input.select();
 }
 
 function renderDeleteModal(){
@@ -1282,9 +1344,10 @@ function wireEvents(){
   document.getElementById('btn-login')?.addEventListener('click', ()=>{ state.loginError=''; state.modal='login'; render(); });
   document.getElementById('hint-login')?.addEventListener('click', ()=>{ state.loginError=''; state.modal='login'; render(); });
   document.getElementById('btn-logout')?.addEventListener('click', ()=>{
-    state.isAdmin = false; localStorage.removeItem('cms_isAdmin'); render();
+    state.isAdmin = false; state.editorName = ''; localStorage.removeItem('cms_isAdmin'); localStorage.removeItem('cms_editor'); render();
   });
-  document.getElementById('btn-add')?.addEventListener('click', ()=>{ state.editing=null; state.formError=''; state.modal='form'; render(); });
+  document.getElementById('btn-rename')?.addEventListener('click', ()=>{ state.modal='name'; render(); });
+  document.getElementById('btn-add')?.addEventListener('click', ()=>{ if(!state.editorName){ state.modal='name'; render(); return; } state.editing=null; state.formError=''; state.modal='form'; render(); });
 
   document.querySelectorAll('#cat-chip-group .chip-filter').forEach(b=>{
     b.addEventListener('click', ()=>{
@@ -1349,6 +1412,7 @@ function wireRowEvents(){
 
   document.querySelectorAll('.edit-btn').forEach(b=> b.addEventListener('click', ()=>{
     const p = patients.find(x=>x.id===b.dataset.id);
+    if(!state.editorName){ state.modal='name'; render(); return; }
     state.editing = p; state.formError=''; state.modal='form'; render();
   }));
   document.querySelectorAll('.icon-btn.del').forEach(b=> b.addEventListener('click', ()=>{
@@ -1364,6 +1428,7 @@ function escapeHtml(s){
 function escapeAttr(s){ return escapeHtml(s); }
 
 /* ============================= BOOT ============================= */
+if(state.isAdmin && !state.editorName) state.modal = 'name';
 render();
 initDb();
 </script>
