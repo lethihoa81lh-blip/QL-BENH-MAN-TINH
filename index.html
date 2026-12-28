@@ -194,6 +194,8 @@
   tbody td:not(.name){text-align:center;}
   tbody td:not(.name) > span{display:inline-flex;justify-content:center;width:100%;}
   tbody td.name{text-align:left;}
+  tbody td > span.dual{flex-direction:column;align-items:center;gap:1px;}
+  tbody td > span.dual > span{white-space:nowrap;font-size:12.5px;}
   tbody tr:last-child td{border-bottom:none;}
   tbody tr:hover{background:var(--primary-tint);}
   td.name{font-weight:600;}
@@ -361,15 +363,63 @@ function fmtShort(iso){
   if(isNaN(d.getTime())) return '';
   return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0');
 }
-function computeStatus(p){
+const GROUP_ABBR = {mental:'TT', bp:'HA', dm:'TĐ', vpq:'VPQ', st:'ST'};
+const STATUS_RANK = {over:0, due:1, soon:2, active:3};
+
+/* A patient has two separate follow-up dates only when they have Tâm thần AND at least one other diagnosis */
+function isSplit(p){
+  const l = loaiArray(p);
+  return l.includes('mental') && l.some(c => c !== 'mental');
+}
+/* dates of one group: 'mental' (Tâm thần) or 'other' (huyết áp, tiểu đường, ...) */
+function groupDates(p, group){
+  if(!isSplit(p) || group !== 'mental') return {kham: p.ngayKham || '', tai: p.ngayTaiKham || ''};
+  return {kham: p.ngayKhamTT || '', tai: p.ngayTaiKhamTT || ''};
+}
+/* which dates the screen looks at, following the diagnosis filter chips */
+function statusGroup(){
+  const c = state.categories;
+  if(c.length === 0) return 'both';
+  const hasM = c.includes('mental'), hasO = c.some(x => x !== 'mental');
+  return (hasM && hasO) ? 'both' : (hasM ? 'mental' : 'other');
+}
+function statusOfDate(d){
   const t = parseDate(todayStr());
-  const r = parseDate(p.ngayTaiKham);
+  const r = parseDate(d);
   if(!r) return 'active';
   const diffDays = Math.round((r.getTime() - t.getTime()) / 86400000);
   if(diffDays < 0) return 'over';
   if(diffDays === 0) return 'due';
   if(diffDays === 1) return 'soon';
   return 'active';
+}
+function relevantTaiKham(p, group){
+  if(!isSplit(p)) return [p.ngayTaiKham];
+  const g = group || statusGroup();
+  if(g === 'mental') return [p.ngayTaiKhamTT];
+  if(g === 'other') return [p.ngayTaiKham];
+  return [p.ngayTaiKham, p.ngayTaiKhamTT];
+}
+/* the most urgent of the relevant follow-up dates decides the status */
+function computeStatus(p, group){
+  let best = 'active';
+  relevantTaiKham(p, group).forEach(d => {
+    const s = statusOfDate(d);
+    if(STATUS_RANK[s] < STATUS_RANK[best]) best = s;
+  });
+  return best;
+}
+function nextTaiKham(p, group){
+  const ds = relevantTaiKham(p, group).filter(Boolean).sort();
+  return ds[0] || '';
+}
+/* date cell: one date normally, two stacked lines (HA / TT) for patients with two follow-up dates */
+function dateCell(p, field){
+  const main = field === 'kham' ? p.ngayKham : p.ngayTaiKham;
+  const tt = field === 'kham' ? p.ngayKhamTT : p.ngayTaiKhamTT;
+  if(!isSplit(p) || !tt) return '<span>' + fmtDate(main) + '</span>';
+  const other = loaiArray(p).filter(c => c !== 'mental').map(c => GROUP_ABBR[c] || '').join('/');
+  return '<span class="dual"><span><b>' + other + '</b> ' + fmtDate(main) + '</span><span><b>TT</b> ' + fmtDate(tt) + '</span></span>';
 }
 function categoryLabel(c){
   return c === 'mental' ? 'Tâm thần' : c === 'dm' ? 'Tiểu đường' : c === 'vpq' ? 'Viêm phế quản mạn' : c === 'st' ? 'Suy tim' : 'Huyết áp';
@@ -482,11 +532,13 @@ function filteredPatients(){
       if(!q) return true;
       const hay = normalizeVN(p.hoTen) + ' ' + normalizeVN(p.nha) + ' ' + normalizeVN(p.khu) + ' ' +
         (p.ngayKham||'') + ' ' + fmtDate(p.ngayKham) + ' ' +
-        (p.ngayTaiKham||'') + ' ' + fmtDate(p.ngayTaiKham);
+        (p.ngayTaiKham||'') + ' ' + fmtDate(p.ngayTaiKham) + ' ' +
+        (p.ngayKhamTT||'') + ' ' + fmtDate(p.ngayKhamTT) + ' ' +
+        (p.ngayTaiKhamTT||'') + ' ' + fmtDate(p.ngayTaiKhamTT);
       return hay.toLowerCase().includes(q);
     })
     .sort((a,b) => {
-      const da = parseDate(a.ngayTaiKham), db_ = parseDate(b.ngayTaiKham);
+      const da = parseDate(nextTaiKham(a)), db_ = parseDate(nextTaiKham(b));
       if(!da && !db_) return 0;
       if(!da) return 1;
       if(!db_) return -1;
@@ -512,14 +564,14 @@ function counts(){
 }
 
 /* ============================= EXPORT ============================= */
-function buildRows(list){
+function buildRows(list, kind){
   return list.map((p, idx) => ({
     'STT': idx+1,
     'Họ và tên': p.hoTen || '',
     'Năm sinh': p.namSinh || '',
     'Nhà': p.nha || '',
     'Thuốc': p.thuoc || '',
-    'Ngày tái khám': fmtDate(p.ngayTaiKham),
+    'Ngày tái khám': fmtDate(groupDates(p, kind === 'mental' ? 'mental' : 'other').tai),
   }));
 }
 
@@ -663,7 +715,7 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   const mainCounts = {};
   list.forEach(p => { const k = (p.thuoc||'').trim(); if(k) mainCounts[k] = (mainCounts[k]||0) + 1; });
   const rareMain = rareMedSet(mainCounts, list.length);
-  const dataRows = list.map((p, idx) => [idx+1, p.hoTen || '', p.namSinh || '', p.nha || '', p.thuoc || '', fmtDate(p.ngayTaiKham)]);
+  const dataRows = list.map((p, idx) => [idx+1, p.hoTen || '', p.namSinh || '', p.nha || '', p.thuoc || '', fmtDate(groupDates(p, kind === 'mental' ? 'mental' : 'other').tai)]);
   const NOTE = 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân.';
   addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
     ['STT','Họ và tên','Năm sinh','Nhà','Thuốc','Ngày tái khám'],
@@ -698,8 +750,8 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   return new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
 
-function buildPlainWorkbookBlob(list, sheetName){
-  const rows = buildRows(list);
+function buildPlainWorkbookBlob(list, sheetName, kind){
+  const rows = buildRows(list, kind);
   const ws = XLSX.utils.json_to_sheet(rows);
   ws['!cols'] = [{wch:5},{wch:24},{wch:9},{wch:14},{wch:22},{wch:13}];
   const wb = XLSX.utils.book_new();
@@ -734,7 +786,7 @@ function buildPlainWorkbookBlob(list, sheetName){
 async function exportGroup(kind, nhaFilterArg, khuFilterArg){
   const nf = nhaFilterArg !== undefined ? nhaFilterArg : state.nha;
   const kf = khuFilterArg !== undefined ? khuFilterArg : state.khu;
-  const all = patients.map(p => ({...p, _status: computeStatus(p)}))
+  const all = patients.map(p => ({...p, _status: computeStatus(p, kind === 'mental' ? 'mental' : 'other')}))
     .filter(p => nf === 'all' ? true : (p.nha||'').trim() === nf)
     .filter(p => kf === 'all' ? true : (p.khu||'').trim() === kf)
     .filter(matchesStatus)
@@ -769,7 +821,7 @@ async function exportGroup(kind, nhaFilterArg, khuFilterArg){
     blob = await buildStyledWorkbookBlob(list, kind, nf, kf, sheetName);
   }catch(e){
     console.warn('Styled export unavailable, using plain export:', e);
-    blob = buildPlainWorkbookBlob(list, sheetName);
+    blob = buildPlainWorkbookBlob(list, sheetName, kind);
   }
 
   try{
@@ -968,8 +1020,8 @@ function renderTable(list){
       <td data-label="Khu"><span>${escapeHtml(p.khu||'')}</span></td>
       <td data-label="Chẩn đoán"><span class="badge-group">${loaiArray(p).map(c=>`<span class="badge ${categoryBadgeClass(c)}">${categoryLabel(c)}</span>`).join('')}</span></td>
       <td data-label="Thuốc"><span>${escapeHtml(p.thuoc||'')}</span></td>
-      <td data-label="Ngày khám"><span>${fmtDate(p.ngayKham)}</span></td>
-      <td data-label="Ngày tái khám"><span>${fmtDate(p.ngayTaiKham)}</span></td>
+      <td data-label="Ngày khám">${dateCell(p, 'kham')}</td>
+      <td data-label="Ngày tái khám">${dateCell(p, 'tai')}</td>
       <td data-label="Người sửa" title="${escapeAttr(p.capNhatBoi ? p.capNhatBoi + (p.capNhatLuc ? ' · ' + fmtDateTime(p.capNhatLuc) : '') : '')}"><span>${p.capNhatBoi ? escapeHtml(p.capNhatBoi) + (p.capNhatLuc ? ' · ' + fmtShort(p.capNhatLuc) : '') : ''}</span></td>
       <td data-label="Trạng thái"><span class="status ${st}" title="${stLabel}"><span class="dot"></span></span></td>
       <td data-label="Thao tác">
@@ -1089,12 +1141,20 @@ function renderFormModal(){
             <input type="text" id="f-khu" value="${escapeAttr(p.khu||'')}" placeholder="1">
           </div>
           <div class="field">
-            <label>Ngày khám</label>
+            <label id="lbl-kham">Ngày khám</label>
             <input type="date" id="f-ngayKham" value="${p.ngayKham||''}">
           </div>
           <div class="field">
-            <label>Ngày tái khám</label>
+            <label id="lbl-tai">Ngày tái khám</label>
             <input type="date" id="f-ngayTaiKham" value="${p.ngayTaiKham||''}">
+          </div>
+          <div class="field tt-field" style="display:none;">
+            <label>Ngày khám (Tâm thần)</label>
+            <input type="date" id="f-ngayKhamTT" value="${p.ngayKhamTT||''}">
+          </div>
+          <div class="field tt-field" style="display:none;">
+            <label>Ngày tái khám (Tâm thần)</label>
+            <input type="date" id="f-ngayTaiKhamTT" value="${p.ngayTaiKhamTT||''}">
           </div>
         </div>
         <div class="err-txt" id="form-err">${state.formError||''}</div>
@@ -1107,6 +1167,14 @@ function renderFormModal(){
   `));
   document.body.appendChild(wrap);
 
+  const splitNow = () => selectedLoai.includes('mental') && selectedLoai.some(c => c !== 'mental');
+  const refreshSplit = () => {
+    const on = splitNow();
+    wrap.querySelectorAll('.tt-field').forEach(f => { f.style.display = on ? '' : 'none'; });
+    const other = selectedLoai.filter(c => c !== 'mental').map(c => GROUP_ABBR[c] || '').join('/');
+    wrap.querySelector('#lbl-kham').textContent = on ? 'Ngày khám (' + other + ')' : 'Ngày khám';
+    wrap.querySelector('#lbl-tai').textContent = on ? 'Ngày tái khám (' + other + ')' : 'Ngày tái khám';
+  };
   const chipGroup = wrap.querySelector('#f-loai-group');
   chipGroup.querySelectorAll('button').forEach(b=>{
     b.addEventListener('click', ()=>{
@@ -1114,8 +1182,10 @@ function renderFormModal(){
       const idx = selectedLoai.indexOf(v);
       if(idx >= 0){ selectedLoai.splice(idx,1); b.classList.remove('on'); }
       else { selectedLoai.push(v); b.classList.add('on'); }
+      refreshSplit();
     });
   });
+  refreshSplit();
 
   wrap.querySelector('#modal-close').addEventListener('click', ()=>closeModal());
   wrap.querySelector('#modal-cancel').addEventListener('click', ()=>closeModal());
@@ -1141,6 +1211,8 @@ function renderFormModal(){
       khu: wrap.querySelector('#f-khu').value.trim(),
       ngayKham: wrap.querySelector('#f-ngayKham').value,
       ngayTaiKham: wrap.querySelector('#f-ngayTaiKham').value,
+      ngayKhamTT: splitNow() ? wrap.querySelector('#f-ngayKhamTT').value : '',
+      ngayTaiKhamTT: splitNow() ? wrap.querySelector('#f-ngayTaiKhamTT').value : '',
       capNhatBoi: state.editorName,
       capNhatLuc: new Date().toISOString(),
     };
