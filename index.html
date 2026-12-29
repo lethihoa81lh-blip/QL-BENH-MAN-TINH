@@ -651,7 +651,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
       c.border = border;
       lines = Math.max(lines, Math.ceil(String(v === null || v === undefined ? '' : v).length / Math.max(1, widths[i]-2)));
     });
-    ws.getRow(rowNo).height = Math.max(22, 16*lines + 6);
+    ws.getRow(rowNo).height = Math.max(18, 14*lines + 4);
   });
 
   let next = HR + 1 + dataRows.length;
