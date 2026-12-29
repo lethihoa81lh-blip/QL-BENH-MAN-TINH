@@ -4,7 +4,60 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Quản lý Bệnh mạn tính</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com">
+<link rel="preconnect" href="https://identitytoolkit.googleapis.com">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.1/firebase-app.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.13.1/firebase-auth.js">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script type="module">
+  // ===== Firebase setup =====
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.1/firebase-app.js";
+  import {
+    getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+    collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot
+  } from "https://www.gstatic.com/firebasejs/10.13.1/firebase-firestore.js";
+  import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.13.1/firebase-auth.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyAzORIi4PXbYT993dGO_37DUR0xG2qlR-U",
+    authDomain: "ql-benh-man-tinh.firebaseapp.com",
+    projectId: "ql-benh-man-tinh",
+    storageBucket: "ql-benh-man-tinh.firebasestorage.app",
+    messagingSenderId: "1036151855833",
+    appId: "1:1036151855833:web:078488cc0b07cf1e253cc8"
+  };
+
+  const fbApp = initializeApp(firebaseConfig);
+  // Keep a local copy of the patient list on the device, so the list appears instantly
+  // on later visits and then refreshes from the server. Falls back to the normal setup if unsupported.
+  let fbDb;
+  try{
+    fbDb = initializeFirestore(fbApp, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  }catch(e){
+    console.warn("Local cache unavailable, using default Firestore:", e);
+    fbDb = getFirestore(fbApp);
+  }
+  const fbAuth = getAuth(fbApp);
+
+  // Expose a small bridge so the classic (non-module) app script below can use Firestore.
+  window.__fb = {
+    ready: new Promise((resolve) => {
+      onAuthStateChanged(fbAuth, (user) => {
+        if (user) resolve();
+      });
+      signInAnonymously(fbAuth).catch((err) => {
+        console.error("Firebase anonymous sign-in failed:", err);
+        // Resolve anyway so the app can render an error state instead of hanging.
+        resolve();
+      });
+    }),
+    collection: () => collection(fbDb, "patients"),
+    doc: (id) => doc(fbDb, "patients", id),
+    addDoc, updateDoc, deleteDoc, onSnapshot,
+  };
+</script>
 <style>
   :root{
     --bg:#F3F6F5;
@@ -238,7 +291,7 @@
 <body>
 <div class="wrap" id="app"></div>
 
-<script>
+<script type="module">
 /* ============================= ICONS ============================= */
 const ICON = {
   heart:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8Z"/></svg>',
@@ -403,54 +456,42 @@ function parseAnyDate(v){
   return '';
 }
 
-/* ============================= DB WIRING ============================= */
+/* ============================= DB WIRING (Firebase Firestore) ============================= */
+let dbError = null;
+
 async function initDb(){
   try{
-    dbHandle = await window.claude?.use ? await claude.use("db") : null;
-  }catch(e){ dbHandle = null; }
-  if(!dbHandle){
-    dbReady = true; // render with empty/local state, degrade gracefully
+    await window.__fb.ready;
+    const col = window.__fb.collection();
+    window.__fb.onSnapshot(col, (snap)=>{
+      patients = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      dbReady = true;
+      dbError = null;
+      render();
+    }, (err)=>{
+      console.error('Firestore error', err);
+      dbError = 'Không thể kết nối tới Firestore. Kiểm tra lại quy tắc bảo mật (Rules) và cấu hình Firebase.';
+      dbReady = true;
+      render();
+    });
+  }catch(e){
+    console.error('Firebase init failed', e);
+    dbError = 'Không thể kết nối Firebase.';
+    dbReady = true;
     render();
-    return;
   }
-  const col = dbHandle.collection("patients");
-  unsub = col.onSnapshot((snap)=>{
-    patients = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    dbReady = true;
-    render();
-  }, (err)=>{
-    console.error('db error', err);
-    dbReady = true;
-    render();
-  });
 }
 
 async function savePatient(data, id){
-  if(!dbHandle){
-    // local fallback (no persistence capability granted)
-    if(id){
-      patients = patients.map(p => p.id === id ? {...p, ...data} : p);
-    }else{
-      patients.push({ id: 'local-'+Date.now(), ...data });
-    }
-    render();
-    return;
-  }
-  const col = dbHandle.collection("patients");
   if(id){
-    await col.doc(id).update(data);
+    await window.__fb.updateDoc(window.__fb.doc(id), data);
   }else{
-    await col.add(data);
+    await window.__fb.addDoc(window.__fb.collection(), data);
   }
 }
 
 async function deletePatient(id){
-  if(!dbHandle){
-    patients = patients.filter(p => p.id !== id);
-    render();
-    return;
-  }
-  await dbHandle.collection("patients").doc(id).delete();
+  await window.__fb.deleteDoc(window.__fb.doc(id));
 }
 
 /* ============================= DERIVED DATA ============================= */
@@ -644,58 +685,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
     c.alignment = {horizontal:'left', vertical:'middle', wrapText:true};
     ws.getRow(next).height = 30;
   }
-  return {ws, next};
-}
-
-/* Medicine summary table placed under the patient list on the same sheet (so it prints right after the list) */
-function appendMedSummary(ws, startRow, entries, rareComp, totalPatients, nCols, noteText){
-  const FONT = 'Times New Roman';
-  const thin = {style:'thin', color:{argb:'FF000000'}};
-  const border = {top:thin, left:thin, bottom:thin, right:thin};
-  const fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
-  let r = startRow;
-
-  ws.mergeCells(r,1,r,nCols);
-  const t = ws.getCell(r,1);
-  t.value = 'TỔNG HỢP THUỐC';
-  t.font = {name:FONT, size:13, bold:true};
-  t.alignment = {horizontal:'center', vertical:'middle'};
-  ws.getRow(r).height = 26;
-  r++;
-
-  const writeRow = (name, num, o) => {
-    for(let i=1;i<=nCols;i++){ ws.getCell(r,i).border = border; }
-    ws.mergeCells(r,1,r,nCols-1);
-    const a = ws.getCell(r,1);
-    a.value = name;
-    a.font = {name:FONT, size:12, bold:!!o.bold, italic:!!o.italic};
-    a.alignment = {horizontal:o.center ? 'center' : 'left', vertical:'middle', wrapText:true};
-    a.border = border;
-    const b = ws.getCell(r,nCols);
-    b.value = num;
-    b.font = {name:FONT, size:12, bold:!!o.bold, italic:!!o.italic};
-    b.alignment = {horizontal:'center', vertical:'middle'};
-    b.border = border;
-    if(o.fill){ a.fill = fill; b.fill = fill; }
-    ws.getRow(r).height = o.height || 18;
-    r++;
-  };
-
-  writeRow('Thuốc', 'Số bệnh nhân', {bold:true, center:true, fill:true, height:24});
-  entries.forEach(([name, cnt]) => {
-    const rare = rareComp.has(name);
-    writeRow(name, cnt, {bold:rare, italic:rare});
-  });
-  writeRow('TỔNG SỐ BỆNH NHÂN', totalPatients, {bold:true, fill:true, height:24});
-
-  if(noteText){
-    ws.mergeCells(r,1,r,nCols);
-    const n = ws.getCell(r,1);
-    n.value = noteText;
-    n.font = {name:FONT, size:10, italic:true};
-    n.alignment = {horizontal:'left', vertical:'middle', wrapText:true};
-    ws.getRow(r).height = 30;
-  }
+  return ws;
 }
 
 async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
@@ -727,15 +717,16 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   const rareMain = rareMedSet(mainCounts, list.length);
   const dataRows = list.map((p, idx) => [idx+1, p.hoTen || '', p.namSinh || '', p.nha || '', p.thuoc || '', fmtDate(groupDates(p, kind === 'mental' ? 'mental' : 'other').tai)]);
   const NOTE = 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân.';
-  const mainSheet = addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
+  addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
     ['STT','Họ và tên','Năm sinh','Nhà','Thuốc','Ngày tái khám'],
     [7, 28, 11, 12, 32, 16], dataRows, {
       leftCols:[1],
       boldItalic:(r,i)=> i === 4 && rareMain.has((list[r].thuoc||'').trim()),
-      totalMerged:'Tổng số: ' + list.length + ' bệnh nhân'
+      totalMerged:'Tổng số: ' + list.length + ' bệnh nhân',
+      note: rareMain.size ? NOTE : ''
     });
 
-  // medicine summary (combination prescriptions are split by "+"), right under the list on the same sheet
+  // medicine summary (combination prescriptions are split by "+")
   const medCounts = {};
   list.forEach(p => {
     const raw = (p.thuoc||'').trim();
@@ -745,9 +736,14 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   const entries = Object.entries(medCounts).sort((a,b)=> b[1]-a[1]);
   if(entries.length){
     const rareComp = rareMedSet(medCounts, list.length);
-    const note = (rareMain.size || rareComp.size ? 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân. ' : '')
-      + 'Đơn phối hợp đã được tách ra từng loại thuốc ở bảng tổng hợp.';
-    appendMedSummary(mainSheet.ws, mainSheet.next + 1, entries, rareComp, list.length, 6, note);
+    addTableSheet(wb, 'Tong hop thuoc', 'TỔNG HỢP THUỐC', subtitle,
+      ['Thuốc','Số bệnh nhân'], [40, 16],
+      entries.map(([k,v]) => [k, v]), {
+        leftCols:[0],
+        boldItalic:(r,i)=> rareComp.has(entries[r][0]),
+        totalRow:['TỔNG SỐ BỆNH NHÂN', list.length],
+        note: rareComp.size ? 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng. Đơn phối hợp đã được tách ra từng loại thuốc.' : 'Đơn phối hợp đã được tách ra từng loại thuốc.'
+      });
   }
 
   const buf = await wb.xlsx.writeBuffer();
@@ -1004,6 +1000,9 @@ function renderViewOnlyHint(){
 function renderTable(list){
   if(!dbReady){
     return `<div class="empty">Đang tải dữ liệu...</div>`;
+  }
+  if(dbError){
+    return `<div class="empty">${ICON.warn}<b>Lỗi kết nối dữ liệu</b>${escapeHtml(dbError)}<div style="margin-top:12px;"><button class="btn sm" id="retry-db">Thử kết nối lại</button></div></div>`;
   }
   if(list.length === 0){
     return `<div class="empty">${ICON.inbox}<b>Không có bệnh nhân nào</b>Không tìm thấy dữ liệu phù hợp với bộ lọc hiện tại.</div>`;
