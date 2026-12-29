@@ -600,12 +600,26 @@ function rareMedSet(counts, n){
   return set;
 }
 
+/* Dark medium outer frame, light thin grey lines inside */
+function makeBorderFn(r0, r1, c0, c1){
+  const outer = {style:'medium', color:{argb:'FF000000'}};
+  const inner = {style:'thin', color:{argb:'FFA6A6A6'}};
+  return (r, c) => ({
+    top: r === r0 ? outer : inner,
+    bottom: r === r1 ? outer : inner,
+    left: c === c0 ? outer : inner,
+    right: c === c1 ? outer : inner
+  });
+}
+
 function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opts){
   const FONT = 'Times New Roman';
   const thin = {style:'thin', color:{argb:'FF000000'}};
   const border = {top:thin, left:thin, bottom:thin, right:thin};
   const nCols = headers.length;
   const HR = 4;
+  const hasTotal = !!(opts.totalMerged || opts.totalRow);
+  const bd = makeBorderFn(HR, HR + dataRows.length + (hasTotal ? 1 : 0), 1, nCols);
   const ws = wb.addWorksheet(name, {
     pageSetup:{
       paperSize:9, orientation:'portrait', fitToPage:true, fitToWidth:1, fitToHeight:0,
@@ -635,7 +649,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
     c.font = {name:FONT, size:12, bold:true};
     c.alignment = {horizontal:'center', vertical:'middle', wrapText:true};
     c.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
-    c.border = border;
+    c.border = bd(HR, i+1);
   });
   ws.getRow(HR).height = 26;
 
@@ -648,7 +662,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
       const bi = !!(opts.boldItalic && opts.boldItalic(r, i));
       c.font = {name:FONT, size:12, bold:bi, italic:bi};
       c.alignment = {horizontal:(opts.leftCols||[]).includes(i) ? 'left' : 'center', vertical:'middle', wrapText:true};
-      c.border = border;
+      c.border = bd(rowNo, i+1);
       lines = Math.max(lines, Math.ceil(String(v === null || v === undefined ? '' : v).length / Math.max(1, widths[i]-2)));
     });
     ws.getRow(rowNo).height = Math.max(18, 14*lines + 4);
@@ -662,7 +676,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
     c.value = opts.totalMerged;
     c.font = {name:FONT, size:12, bold:true};
     c.alignment = {horizontal:'center', vertical:'middle'};
-    c.border = border;
+    for(let i=1;i<=nCols;i++){ ws.getCell(next,i).border = bd(next,i); }
     ws.getRow(next).height = 24;
     next++;
   }else if(opts.totalRow){
@@ -671,7 +685,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
       c.value = v;
       c.font = {name:FONT, size:12, bold:true};
       c.alignment = {horizontal:(opts.leftCols||[]).includes(i) ? 'left' : 'center', vertical:'middle'};
-      c.border = border;
+      c.border = bd(next, i+1);
       c.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
     });
     ws.getRow(next).height = 24;
@@ -685,7 +699,57 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
     c.alignment = {horizontal:'left', vertical:'middle', wrapText:true};
     ws.getRow(next).height = 30;
   }
-  return ws;
+  return {ws, next};
+}
+
+/* Medicine summary table placed under the patient list on the same sheet (so it prints right after the list) */
+function appendMedSummary(ws, startRow, entries, rareComp, totalPatients, nCols, noteText){
+  const FONT = 'Times New Roman';
+  const fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
+  const headerRow = startRow + 1;
+  const lastRow = startRow + 2 + entries.length;
+  const bdS = makeBorderFn(headerRow, lastRow, 1, nCols);
+  let r = startRow;
+
+  ws.mergeCells(r,1,r,nCols);
+  const t = ws.getCell(r,1);
+  t.value = 'TỔNG HỢP THUỐC';
+  t.font = {name:FONT, size:13, bold:true};
+  t.alignment = {horizontal:'center', vertical:'middle'};
+  ws.getRow(r).height = 26;
+  r++;
+
+  const writeRow = (name, num, o) => {
+    ws.mergeCells(r,1,r,nCols-1);
+    const a = ws.getCell(r,1);
+    a.value = name;
+    a.font = {name:FONT, size:12, bold:!!o.bold, italic:!!o.italic};
+    a.alignment = {horizontal:o.center ? 'center' : 'left', vertical:'middle', wrapText:true};
+    const b = ws.getCell(r,nCols);
+    b.value = num;
+    b.font = {name:FONT, size:12, bold:!!o.bold, italic:!!o.italic};
+    b.alignment = {horizontal:'center', vertical:'middle'};
+    if(o.fill){ a.fill = fill; b.fill = fill; }
+    for(let i=1;i<=nCols;i++){ ws.getCell(r,i).border = bdS(r,i); }
+    ws.getRow(r).height = o.height || 18;
+    r++;
+  };
+
+  writeRow('Thuốc', 'Số bệnh nhân', {bold:true, center:true, fill:true, height:24});
+  entries.forEach(([name, cnt]) => {
+    const rare = rareComp.has(name);
+    writeRow(name, cnt, {bold:rare, italic:rare});
+  });
+  writeRow('TỔNG SỐ BỆNH NHÂN', totalPatients, {bold:true, fill:true, height:24});
+
+  if(noteText){
+    ws.mergeCells(r,1,r,nCols);
+    const n = ws.getCell(r,1);
+    n.value = noteText;
+    n.font = {name:FONT, size:10, italic:true};
+    n.alignment = {horizontal:'left', vertical:'middle', wrapText:true};
+    ws.getRow(r).height = 30;
+  }
 }
 
 async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
@@ -717,16 +781,15 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   const rareMain = rareMedSet(mainCounts, list.length);
   const dataRows = list.map((p, idx) => [idx+1, p.hoTen || '', p.namSinh || '', p.nha || '', p.thuoc || '', fmtDate(groupDates(p, kind === 'mental' ? 'mental' : 'other').tai)]);
   const NOTE = 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân.';
-  addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
+  const mainSheet = addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
     ['STT','Họ và tên','Năm sinh','Nhà','Thuốc','Ngày tái khám'],
     [7, 28, 11, 12, 32, 16], dataRows, {
       leftCols:[1],
       boldItalic:(r,i)=> i === 4 && rareMain.has((list[r].thuoc||'').trim()),
-      totalMerged:'Tổng số: ' + list.length + ' bệnh nhân',
-      note: rareMain.size ? NOTE : ''
+      totalMerged:'Tổng số: ' + list.length + ' bệnh nhân'
     });
 
-  // medicine summary (combination prescriptions are split by "+")
+  // medicine summary (combination prescriptions are split by "+"), right under the list on the same sheet
   const medCounts = {};
   list.forEach(p => {
     const raw = (p.thuoc||'').trim();
@@ -736,14 +799,9 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   const entries = Object.entries(medCounts).sort((a,b)=> b[1]-a[1]);
   if(entries.length){
     const rareComp = rareMedSet(medCounts, list.length);
-    addTableSheet(wb, 'Tong hop thuoc', 'TỔNG HỢP THUỐC', subtitle,
-      ['Thuốc','Số bệnh nhân'], [40, 16],
-      entries.map(([k,v]) => [k, v]), {
-        leftCols:[0],
-        boldItalic:(r,i)=> rareComp.has(entries[r][0]),
-        totalRow:['TỔNG SỐ BỆNH NHÂN', list.length],
-        note: rareComp.size ? 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng. Đơn phối hợp đã được tách ra từng loại thuốc.' : 'Đơn phối hợp đã được tách ra từng loại thuốc.'
-      });
+    const note = (rareMain.size || rareComp.size ? 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân. ' : '')
+      + 'Đơn phối hợp đã được tách ra từng loại thuốc ở bảng tổng hợp.';
+    appendMedSummary(mainSheet.ws, mainSheet.next + 1, entries, rareComp, list.length, 6, note);
   }
 
   const buf = await wb.xlsx.writeBuffer();
