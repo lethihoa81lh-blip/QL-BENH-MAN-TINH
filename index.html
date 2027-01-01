@@ -590,14 +590,19 @@ function loadScriptOnce(url){
   return window.__loadedScripts[url];
 }
 
-/* A medicine is "rare" when few patients use it (<= 10% of the list, at least 1) and it is not the most common one */
-function rareMedSet(counts, n){
+/* Same medicine written slightly differently ("A+B" / "A + B") is treated as one */
+function medKey(s){
+  return String(s || '').trim().replace(/\s*\+\s*/g, ' + ').replace(/\s+/g, ' ');
+}
+/* 3 levels for printing: 0 = the most used medicine (plain), 1 = used less (italic),
+   2 = used by very few (<= 10% of the list, at least 1) -> bold italic */
+function medTierMap(counts, n){
   const vals = Object.values(counts);
   const max = vals.length ? Math.max(...vals) : 0;
   const threshold = Math.max(1, Math.floor(n * 0.1));
-  const set = new Set();
-  Object.entries(counts).forEach(([k,v])=>{ if(v <= threshold && v < max) set.add(k); });
-  return set;
+  const m = {};
+  Object.entries(counts).forEach(([k,v])=>{ m[k] = v >= max ? 0 : (v <= threshold ? 2 : 1); });
+  return m;
 }
 
 /* Dark medium outer frame, light thin grey lines inside */
@@ -659,8 +664,8 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
     vals.forEach((v,i)=>{
       const c = ws.getCell(rowNo, i+1);
       c.value = v;
-      const bi = !!(opts.boldItalic && opts.boldItalic(r, i));
-      c.font = {name:FONT, size:12, bold:bi, italic:bi};
+      const st = (opts.boldItalic && opts.boldItalic(r, i)) || 0;
+      c.font = {name:FONT, size:12, bold:st === 2, italic:st >= 1};
       c.alignment = {horizontal:(opts.leftCols||[]).includes(i) ? 'left' : 'center', vertical:'middle', wrapText:true};
       c.border = bd(rowNo, i+1);
       lines = Math.max(lines, Math.ceil(String(v === null || v === undefined ? '' : v).length / Math.max(1, widths[i]-2)));
@@ -703,7 +708,7 @@ function addTableSheet(wb, name, title, subtitle, headers, widths, dataRows, opt
 }
 
 /* Medicine summary table placed under the patient list on the same sheet (so it prints right after the list) */
-function appendMedSummary(ws, startRow, entries, rareComp, totalPatients, nCols, noteText){
+function appendMedSummary(ws, startRow, entries, tierComp, totalPatients, nCols, noteText){
   const FONT = 'Times New Roman';
   const fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEDEDED'}};
   const headerRow = startRow + 1;
@@ -737,8 +742,8 @@ function appendMedSummary(ws, startRow, entries, rareComp, totalPatients, nCols,
 
   writeRow('Thuốc', 'Số bệnh nhân', {bold:true, center:true, fill:true, height:24});
   entries.forEach(([name, cnt]) => {
-    const rare = rareComp.has(name);
-    writeRow(name, cnt, {bold:rare, italic:rare});
+    const st = tierComp[name] || 0;
+    writeRow(name, cnt, {bold:st === 2, italic:st >= 1});
   });
   writeRow('TỔNG SỐ BỆNH NHÂN', totalPatients, {bold:true, fill:true, height:24});
 
@@ -777,15 +782,15 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
 
   // main list
   const mainCounts = {};
-  list.forEach(p => { const k = (p.thuoc||'').trim(); if(k) mainCounts[k] = (mainCounts[k]||0) + 1; });
-  const rareMain = rareMedSet(mainCounts, list.length);
+  list.forEach(p => { const k = medKey(p.thuoc); if(k) mainCounts[k] = (mainCounts[k]||0) + 1; });
+  const tierMain = medTierMap(mainCounts, list.length);
   const dataRows = list.map((p, idx) => [idx+1, p.hoTen || '', p.namSinh || '', p.nha || '', p.thuoc || '', fmtDate(groupDates(p, kind === 'mental' ? 'mental' : 'other').tai)]);
   const NOTE = 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân.';
   const mainSheet = addTableSheet(wb, sheetName, titles[kind] || 'DANH SÁCH BỆNH NHÂN', subtitle,
     ['STT','Họ và tên','Năm sinh','Nhà','Thuốc','Ngày tái khám'],
     [7, 28, 11, 12, 32, 16], dataRows, {
       leftCols:[1],
-      boldItalic:(r,i)=> i === 4 && rareMain.has((list[r].thuoc||'').trim()),
+      boldItalic:(r,i)=> i === 4 ? (tierMain[medKey(list[r].thuoc)] || 0) : 0,
       totalMerged:'Tổng số: ' + list.length + ' bệnh nhân'
     });
 
@@ -794,14 +799,15 @@ async function buildStyledWorkbookBlob(list, kind, nf, kf, sheetName){
   list.forEach(p => {
     const raw = (p.thuoc||'').trim();
     if(!raw) return;
-    raw.split(/\s*\+\s*/).map(x=>x.trim()).filter(Boolean).forEach(part => { medCounts[part] = (medCounts[part]||0) + 1; });
+    raw.split(/\s*\+\s*/).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean).forEach(part => { medCounts[part] = (medCounts[part]||0) + 1; });
   });
   const entries = Object.entries(medCounts).sort((a,b)=> b[1]-a[1]);
   if(entries.length){
-    const rareComp = rareMedSet(medCounts, list.length);
-    const note = (rareMain.size || rareComp.size ? 'Ghi chú: thuốc in nghiêng đậm là thuốc ít người dùng, khác với phần lớn bệnh nhân. ' : '')
+    const tierComp = medTierMap(medCounts, list.length);
+    const anyMark = Object.values(tierMain).some(v => v > 0) || Object.values(tierComp).some(v => v > 0);
+    const note = (anyMark ? 'Ghi chú: chữ thường là thuốc dùng nhiều nhất; chữ nghiêng là thuốc dùng ít hơn; chữ nghiêng đậm là thuốc rất ít người dùng. ' : '')
       + 'Đơn phối hợp đã được tách ra từng loại thuốc ở bảng tổng hợp.';
-    appendMedSummary(mainSheet.ws, mainSheet.next + 1, entries, rareComp, list.length, 6, note);
+    appendMedSummary(mainSheet.ws, mainSheet.next + 1, entries, tierComp, list.length, 6, '');
   }
 
   const buf = await wb.xlsx.writeBuffer();
@@ -869,9 +875,16 @@ async function exportGroup(kind, nhaFilterArg, khuFilterArg){
     filename = 'Danh_sach_Huyet_ap_Tieu_duong' + nhaSlug + khuSlug + '_' + todayStr() + '.xlsx';
     sheetName = 'Huyet ap - Tieu duong';
   }
+  const medFreq = {};
+  list.forEach(p => { const k = medKey(p.thuoc); if(k) medFreq[k] = (medFreq[k]||0) + 1; });
   list.sort((a,b)=> {
     const n = (a.nha||'').localeCompare(b.nha||'', 'vi', {numeric:true});
     if(n) return n;
+    const ka = medKey(a.thuoc), kb = medKey(b.thuoc);
+    const f = (medFreq[kb]||0) - (medFreq[ka]||0);
+    if(f) return f;
+    const m = ka.localeCompare(kb, 'vi');
+    if(m) return m;
     return (a.hoTen||'').localeCompare(b.hoTen||'', 'vi');
   });
   let blob;
